@@ -173,6 +173,30 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Separate from recipient consent: this is never stored on disk. Only
+/// an explicit yes or the explicit drive + --yes command line permits a task.
+pub fn confirm_drive(yes: bool, ask: &mut dyn FnMut(&str) -> Option<String>) -> Result<(), String> {
+    if yes {
+        return Ok(());
+    }
+    let question = "EXPERIMENTAL DRIVE: Freefall will control your mouse and keyboard for this task. \
+        Your screen and request text (and voice if you separately enable voice) may be sent to your chosen model provider. \
+        Close sensitive windows first. Press Esc twice to stop; your own keyboard or mouse input interrupts the task. \
+        Do not use administrator windows: the stop hooks may not reach them. Type yes and press Enter to enable drive for this task only: ";
+    if ask(question)
+        .as_deref()
+        .is_some_and(|a| a.trim().eq_ignore_ascii_case("yes"))
+    {
+        Ok(())
+    } else {
+        Err("drive not started: explicit per-task consent required".into())
+    }
+}
+
+pub fn confirm_drive_terminal(yes: bool) -> Result<(), String> {
+    confirm_drive(yes, &mut ask_terminal)
+}
+
 /// The question on stderr, the answer from stdin; None when stdin is not a
 /// terminal (a menu entry, a pipe) or at end of input.
 fn ask_terminal(question: &str) -> Option<String> {
@@ -216,6 +240,25 @@ mod tests {
             answers.pop().flatten()
         });
         (Gate::new(Some(path.to_path_buf()), yes, ask), asked)
+    }
+
+    #[test]
+    fn drive_requires_explicit_consent_each_time_and_accepts_scripted_yes() {
+        for refused in [None, Some(""), Some("n"), Some("y"), Some("no"), Some("anything")] {
+            assert!(confirm_drive(false, &mut |_| refused.map(String::from)).is_err());
+        }
+        assert!(
+            confirm_drive(false, &mut |q| {
+                assert!(q.contains("Esc twice") && q.contains("mouse and keyboard"));
+                Some(" YES\n".into())
+            })
+            .is_ok()
+        );
+        assert!(
+            confirm_drive(false, &mut |_| None).is_err(),
+            "a previous yes is never saved"
+        );
+        assert!(confirm_drive(true, &mut |_| panic!("--yes must not prompt")).is_ok());
     }
 
     #[test]

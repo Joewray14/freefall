@@ -36,6 +36,16 @@ pub struct Args {
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    parse_args_for(args, false)
+}
+
+/// Windows' experimental launcher has a separate per-task drive gate.
+/// Other headless clients remain plan/background/guide only.
+pub fn parse_windows_args(args: &[String]) -> Result<Args, String> {
+    parse_args_for(args, true)
+}
+
+fn parse_args_for(args: &[String], windows_drive: bool) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -56,19 +66,20 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
-            "--help" | "-h" => return Err(USAGE.into()),
+            "--help" | "-h" => return Err(if windows_drive { WINDOWS_USAGE } else { USAGE }.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
+    // Other clients retain the refusal. Windows experimental drive requires
+    // its own per-task consent flow. Before broad release validate on a real
+    // Windows desktop:
+    // the #55 drive fixes: held keys left out of the modifier guard and released on Esc
     // twice, takeover, a cut-short SendInput and exit (plan::Held,
     // Input::release_all, Client's Drop); takeover firing while a batch runs
     // (Client::poll_user before every command); drive points and keys
     // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
+    // Keep the experimental Windows path separate from the generic parser.
+    if a.mode == Mode::Drive && !windows_drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
@@ -83,6 +94,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 }
 
 pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+
+pub const WINDOWS_USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--yes]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -765,6 +778,10 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert_eq!(parse_windows_args(&s(&["--mode", "drive"])).unwrap().mode, Mode::Drive);
+        assert_eq!(parse_windows_args(&s(&[])).unwrap().mode, Mode::DryRun);
+        assert!(parse_windows_args(&s(&["--mode", "background"])).is_err());
+        assert!(parse_windows_args(&s(&["--help"])).unwrap_err().contains("|drive]"));
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()
