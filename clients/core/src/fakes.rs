@@ -78,11 +78,15 @@ impl Capture for FakeCapture {
 #[derive(Default)]
 pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
+    pub focus: Rc<RefCell<Option<crate::protocol::brain::AxFocus>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn focused(&mut self, _region: [f64; 4]) -> Option<crate::protocol::brain::AxFocus> {
+        self.focus.borrow().clone()
+    }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
@@ -103,6 +107,7 @@ impl Accessibility for FakeAccessibility {
 /// that Windows cuts short; the fake then releases, as a real backend must.
 #[derive(Default)]
 pub struct FakeInput {
+    pub pointer: Rc<RefCell<Option<crate::protocol::Point>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     /// Every release, with what it let go of.
@@ -111,6 +116,9 @@ pub struct FakeInput {
 }
 
 impl Input for FakeInput {
+    fn pointer(&self) -> Option<crate::protocol::Point> {
+        *self.pointer.borrow()
+    }
     fn name(&self) -> &'static str {
         "fake"
     }
@@ -176,6 +184,8 @@ impl ProcessProbe for FakeProbe {
 
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
+    pub focus: Rc<RefCell<Option<crate::protocol::brain::AxFocus>>>,
+    pub pointer: Rc<RefCell<Option<crate::protocol::Point>>>,
     pub grabs: Rc<RefCell<u32>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
@@ -204,6 +214,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
     let handles = FakeHandles {
+        focus: ax.focus.clone(),
+        pointer: input.pointer.clone(),
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),

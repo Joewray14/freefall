@@ -837,6 +837,79 @@ fn client_state_never_names_another_app() {
 }
 
 #[test]
+fn windows_drive_focus_is_scoped_and_fresh() {
+    for (mode, private, consent) in [
+        (Mode::Drive, false, true),
+        (Mode::Drive, false, false),
+        (Mode::Drive, true, true),
+        (Mode::DryRun, false, false),
+        (Mode::Background, true, false),
+    ] {
+        let (mut c, mut brain, h) = session(mode, private);
+        c.cfg.platform = Some("windows".into());
+        c.cfg.drive_consent = consent;
+        *h.pointer.borrow_mut() = Some(Point { x: 12.0, y: 13.0 });
+        *h.focus.borrow_mut() = Some(brain::AxFocus {
+            role: "field".into(),
+            title: "Name".into(),
+            context: None,
+            after_cmd: None,
+        });
+        assert!(c.capture_once().unwrap());
+        if mode == Mode::Drive && !private && consent {
+            let state = brain.expect("client.state");
+            assert_eq!(state["ax_focus"]["title"], "Name");
+            assert!(state["ax_focus"].get("value").is_none());
+            assert_eq!(state["drive_consent"], true);
+            brain.next(); // JPEG
+            brain.expect("media.frame.meta");
+            // The report after a command names that command. Unknown focus
+            // clears the prior report rather than reusing its title.
+            command(
+                &mut brain,
+                &mut c,
+                json!([{"cmd_id":"c_000000000001","line":"say \"ready\""}]),
+            );
+            assert!(c.capture_once().unwrap());
+            assert_eq!(brain.expect("client.state")["ax_focus"]["after_cmd"], "c_000000000001");
+            brain.next();
+            brain.expect("media.frame.meta");
+            *h.focus.borrow_mut() = None;
+            assert!(c.capture_once().unwrap());
+            assert!(brain.expect("client.state").get("ax_focus").is_none());
+        } else {
+            assert_ne!(brain.next().0, "client.state");
+        }
+    }
+}
+
+#[test]
+fn full_windows_drive_does_not_type_into_reported_password_focus() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    c.cfg.platform = Some("windows".into());
+    c.cfg.drive_consent = true;
+    *h.focus.borrow_mut() = Some(brain::AxFocus {
+        role: "secure".into(),
+        title: "Password field".into(),
+        context: None,
+        after_cmd: None,
+    });
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{
+            "cmd_id": "c_000000000001", "mode": "drive", "line": "type \"example\"", "frame_seq": 1
+        }]),
+    );
+    assert_eq!(r[0]["ok"], false);
+    assert!(r[0]["error"].as_str().unwrap().contains("password field"));
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
 fn a_wait_holds_back_later_commands_and_the_session_stays_responsive() {
     let (mut c, mut brain, _) = session(Mode::DryRun, false);
     let ids = |v: Value| -> Vec<Value> {

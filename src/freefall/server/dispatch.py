@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -18,7 +19,7 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, presses_focus
 from ..tasks.routines import Recording
 
 
@@ -380,6 +381,10 @@ RECOVERY_HINTS = {
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
+    "background_point_obstructed": "no pointer input was posted because another window covers the requested "
+    "point or the point is outside the bound app. Use a supported accessibility action (type #N or press #N) "
+    "on the listed field or button; never focus or click through another window. If that cannot work, "
+    "say that the user must uncover the target window and stop.",
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
@@ -522,6 +527,39 @@ class SessionBrain(Brain):
             return  # too long for Windows Drive: no command id, the model splits it next turn
         if not s.local:
             sync_held(self.executor.held, s.state.get("held", []))
+        # A screen-only Windows client now reports actual UIA focus. When
+        # the model streams a key/text line immediately after a click or app
+        # switch, its speculative assessment may predate that focus change.
+        # Wait briefly for a *fresh* report and run the normal gate again;
+        # when none arrives the original unknown-focus decision stands.
+        # This neither approves a confirmation nor retries a denied action.
+        if (
+            not s.local
+            and s.mode == "drive"
+            and s.capture_mode == "screen"
+            and resolve_platform(s.platform) == "windows"
+            and s.state.get("drive_consent") is True
+            and s.focus_moved_serial > 0
+            and plan is not None
+            and not plan.get("targets")
+            and assessment is not None
+            and cmd.verb in ("press", "hold", "type")
+            and presses_focus(cmd)
+        ):
+            old = await assessment
+            if old.action == "confirm" and old.reason == "the focused element is unknown":
+                deadline = asyncio.get_running_loop().time() + 2.6
+                focus = self.client_focus()
+                while focus is None and not self._stopping() and asyncio.get_running_loop().time() < deadline:
+                    await asyncio.sleep(0.08)
+                    focus = self.client_focus()
+                if focus is not None and not self._stopping():
+                    plan = {**plan, "targets": [focus], "app": None}
+                    fresh = s.ring.latest(1)
+                    if fresh:
+                        frame = fresh[-1]
+                    context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                    assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         # Where the line will act, so the overlay can fly there while the gate

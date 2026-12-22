@@ -61,7 +61,7 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
+    let a = match runner::parse_windows_args(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -83,6 +83,15 @@ pub fn main() -> i32 {
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
 fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+    // Refuse before starting the brain, initializing capture or installing
+    // input hooks. Every task is a new client process; the gate is not saved.
+    let drive_consent = if a.mode == freefall_client_core::protocol::Mode::Drive && a.text.is_some() {
+        freefall_client_core::consent::confirm_drive_terminal(a.yes)?;
+        eprintln!("Experimental drive consent accepted for this task only.");
+        true
+    } else {
+        false
+    };
     let exe = std::env::current_exe().unwrap_or_default();
     let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
     let mut started = ensured.started;
@@ -97,6 +106,9 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
         ..a.clone()
     };
     let owner_token = ensured.owner_token;
+    if a.mode == freefall_client_core::protocol::Mode::Drive && a.text.is_some() && owner_token.is_none() {
+        return Err("drive not started: the brain is unverified. Close the existing brain and start Freefall from the Start menu.".into());
+    }
     // A run without --text only checks the connection: no capture backend,
     // no input hooks; the fake ones stand in and no frame is sent. It still
     // proves the token of the brain this run started.
@@ -108,7 +120,7 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
         };
         runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
     } else {
-        real(a, owner_token, print)
+        real(a, owner_token, drive_consent, print)
     };
     match &mut started {
         // The brain this run started: if it died, its own output says why.
@@ -131,7 +143,7 @@ pub fn explain(error: String) -> String {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, owner_token: Option<String>, drive_consent: bool, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
@@ -143,17 +155,19 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         user_events: Box::new(move || monitor.drain()),
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        drive_consent,
         owner_token,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
 
 #[cfg(not(windows))]
-fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, owner_token: Option<String>, drive_consent: bool, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
         consent: Some(Gate::terminal(a.yes)),
+        drive_consent,
         owner_token,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
@@ -197,7 +211,7 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), None, |_| {})
+            real(&runner::parse_args(&[]).unwrap(), None, false, |_| {})
                 .unwrap_err()
                 .contains("Windows only")
         );

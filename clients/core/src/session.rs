@@ -317,6 +317,25 @@ impl<T: Transport> Client<T> {
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
         }
+        // The existing safety gate needs actual focus metadata (not a guessed
+        // pixel target). Send before this frame so the next turn sees it.
+        // No additional UIA data is read in Plan, Background, or Private mode.
+        if self.full_windows_drive()
+            && let Some(pointer) = self.b.input.pointer()
+        {
+            let mut focus = self.b.ax.focused(plan.region);
+            if let Some(f) = &mut focus {
+                f.after_cmd = self.results.last().map(|r| r.cmd_id.clone());
+            }
+            let state = ClientState {
+                held: self.b.input.held(),
+                frontmost_app: None,
+                pointer,
+                drive_consent: Some(true),
+                ax_focus: focus,
+            };
+            self.send(ev::CLIENT_STATE, &state)?;
+        }
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
@@ -551,6 +570,12 @@ impl<T: Transport> Client<T> {
             .find(|(s, _)| *s == seq)
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
+        if self.full_windows_drive()
+            && matches!(&line, Line::Type { .. } | Line::Press { .. } | Line::Hold { .. })
+            && self.b.ax.focused(mapping.region).is_some_and(|f| f.role == "secure")
+        {
+            return Err("bad_command: password field; use the keyboard yourself".into());
+        }
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
@@ -567,7 +592,7 @@ impl<T: Transport> Client<T> {
                 }
                 if self.cfg.platform.as_deref() == Some("windows")
                     && self.cfg.mode == Mode::Background
-                    && e == "off_target_window"
+                    && matches!(e.as_str(), "off_target_window" | "background_point_obstructed")
                     && let Some(hint) = refusal_hint(&events)
                 {
                     self.refusals.push(InputRefusal {
@@ -756,6 +781,13 @@ impl<T: Transport> Client<T> {
         Ok(d)
     }
 
+    fn full_windows_drive(&self) -> bool {
+        self.cfg.mode == Mode::Drive
+            && self.cfg.drive_consent
+            && self.cfg.platform.as_deref() == Some("windows")
+            && self.binding().is_none()
+    }
+
     /// `client.state` with the pointer and held keys. `frontmost` is the
     /// frontmost app instance; only the target's name is ever sent.
     pub fn send_state(
@@ -769,6 +801,7 @@ impl<T: Transport> Client<T> {
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus: None,
         };
         self.send(ev::CLIENT_STATE, &state)
     }

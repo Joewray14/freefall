@@ -36,6 +36,16 @@ pub struct Args {
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    parse_args_for(args, false)
+}
+
+/// Windows' experimental launcher has a separate per-task drive gate.
+/// Other headless clients remain plan/background/guide only.
+pub fn parse_windows_args(args: &[String]) -> Result<Args, String> {
+    parse_args_for(args, true)
+}
+
+fn parse_args_for(args: &[String], windows_drive: bool) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -56,19 +66,20 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
-            "--help" | "-h" => return Err(USAGE.into()),
+            "--help" | "-h" => return Err(if windows_drive { WINDOWS_USAGE } else { USAGE }.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
+    // Other clients retain the refusal. Windows experimental drive requires
+    // its own per-task consent flow. Before broad release validate on a real
+    // Windows desktop:
+    // the #55 drive fixes: held keys left out of the modifier guard and released on Esc
     // twice, takeover, a cut-short SendInput and exit (plan::Held,
     // Input::release_all, Client's Drop); takeover firing while a batch runs
     // (Client::poll_user before every command); drive points and keys
     // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
+    // Keep the experimental Windows path separate from the generic parser.
+    if a.mode == Mode::Drive && !windows_drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
@@ -83,6 +94,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 }
 
 pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+
+pub const WINDOWS_USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--yes]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -164,6 +177,8 @@ pub struct RunHooks {
     /// The consent step before the first frame. None only for `--fake`
     /// runs, which send the fixture frame, never this computer's screen.
     pub consent: Option<consent::Gate>,
+    /// Explicit consent to Drive for this task, never persisted or inferred from mode.
+    pub drive_consent: bool,
     /// The owner token of the brain this run started itself (Windows starts
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
@@ -178,6 +193,7 @@ impl RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
             consent: None,
+            drive_consent: false,
             owner_token: None,
         }
     }
@@ -216,6 +232,7 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.drive_consent = a.mode == Mode::Drive && hooks.drive_consent;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -514,6 +531,7 @@ mod tests {
     struct Received {
         frames: usize,
         kinds: Vec<String>,
+        drive_consent: Option<bool>,
     }
 
     /// A WebSocket brain on a free loopback port that answers
@@ -531,6 +549,7 @@ mod tests {
             let mut got = Received {
                 frames: 0,
                 kinds: Vec::new(),
+                drive_consent: None,
             };
             while let Ok(msg) = ws.read() {
                 match msg {
@@ -538,6 +557,9 @@ mod tests {
                     Message::Text(text) => {
                         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
                         let kind = v["type"].as_str().unwrap_or_default().to_string();
+                        if kind == ev::SESSION_CREATE {
+                            got.drive_consent = v["data"]["drive_consent"].as_bool();
+                        }
                         let reply = match kind.as_str() {
                             ev::SESSION_CREATE => Some(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)),
                             ev::INPUT_TEXT_APPEND => {
@@ -615,6 +637,33 @@ mod tests {
             "{out:?}"
         );
         assert!(asked.borrow().is_empty(), "nothing to consent to");
+    }
+
+    #[test]
+    fn session_create_reports_only_explicit_drive_consent() {
+        // A stub brain records the real wire message; no desktop or hosted model.
+        // The explicit terminal gate is exercised separately by the Windows CLI.
+        let accepted = consent::confirm_drive(false, &mut |_| Some("yes".into())).is_ok();
+        let refused = consent::confirm_drive(false, &mut |_| Some("no".into())).is_ok();
+        assert!(accepted);
+        assert!(!refused);
+        for (mode, drive_consent, expected) in [
+            ("drive", accepted, Some(true)),
+            ("drive", refused, Some(false)),
+            ("dry-run", accepted, None),
+        ] {
+            let (url, brain) = stub_brain(anthropic_brain());
+            let a = parse_windows_args(&s(&["--brain", &url, "--mode", mode])).unwrap();
+            let hooks = RunHooks {
+                drive_consent,
+                ..RunHooks::fake()
+            };
+            run_with_output("test", &a, fakes::backends(None).0, hooks, |_| {}).unwrap();
+            let got = brain.join().unwrap();
+            assert_eq!(got.drive_consent, expected, "{mode}");
+            assert_eq!(got.frames, 0);
+            assert_eq!(got.kinds, [crate::protocol::ev::SESSION_CREATE]);
+        }
     }
 
     #[test]
@@ -765,6 +814,10 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert_eq!(parse_windows_args(&s(&["--mode", "drive"])).unwrap().mode, Mode::Drive);
+        assert_eq!(parse_windows_args(&s(&[])).unwrap().mode, Mode::DryRun);
+        assert!(parse_windows_args(&s(&["--mode", "background"])).is_err());
+        assert!(parse_windows_args(&s(&["--help"])).unwrap_err().contains("|drive]"));
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()

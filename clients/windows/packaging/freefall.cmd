@@ -1,7 +1,7 @@
 @echo off
 rem Freefall (the Start menu entry): start the bundled brain in its own window
 rem unless one already answers, then ask for tasks and run each one with the
-rem Windows client in its default mode, dry-run: nothing is clicked or typed.
+rem Windows client in the selected mode. Plan only is the default.
 rem No program of its own: cmd.exe runs this, and the brain runs through
 rem freefall-brain.cmd (python.exe -I -B).
 setlocal EnableExtensions DisableDelayedExpansion
@@ -9,8 +9,8 @@ title Freefall
 set "HERE=%~dp0"
 set "CLIENT=%HERE%bin\freefall-windows.exe"
 
-echo Windows preview: Freefall plans each task and shows what it would do.
-echo It does not click or type yet.
+echo Freefall Windows - Joseph fork, experimental control build.
+echo Plan only is the default. Drive asks for consent on every task.
 echo.
 
 rem Is a brain answering? --fake: fake backends, so the check installs no
@@ -97,6 +97,29 @@ exit /b 1
 echo Freefall is ready. Esc twice stops a task.
 echo The brain keeps running in its own window; close that window to stop it.
 echo.
+echo 1. Plan only (default, no clicks or typing)
+echo 2. Background (one app, no pointer movement)
+echo 3. Drive (experimental full desktop control)
+set "MODE=dry-run"
+set "APP="
+choice /c 123 /n /t 30 /d 1 /m "Select 1, 2 or 3 (Plan after 30 seconds): "
+if errorlevel 4 goto ask
+if errorlevel 3 goto drive
+if errorlevel 2 goto background
+if errorlevel 1 goto ask
+goto stop
+
+:drive
+set "MODE=drive"
+goto ask
+
+:background
+set "APP="
+set /p "APP=App executable name, e.g. notepad or chrome: "
+if not defined APP goto background
+set "MODE=background"
+echo Keep the target restored and visible. Tile it beside Freefall; do not cover the area it needs to click.
+goto ask
 
 :ask
 set "TASK="
@@ -106,7 +129,12 @@ rem Delayed expansion keeps & | < > ^ in the task as text; quotes are dropped
 rem so the task stays one argument.
 setlocal EnableDelayedExpansion
 set "TASK=!TASK:"=!"
-"!CLIENT!" --text "!TASK!"
+if "!MODE!"=="background" (
+  set "APP=!APP:"=!"
+  "!CLIENT!" --mode background --private "!APP!" --text "!TASK!"
+) else (
+  "!CLIENT!" --mode "!MODE!" --text "!TASK!"
+)
 endlocal
 echo.
 goto ask
