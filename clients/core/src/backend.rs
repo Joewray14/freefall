@@ -41,6 +41,11 @@ pub enum AxAction {
 }
 
 pub trait Accessibility {
+    /// Read the current focused element, never its value, within the captured display.
+    /// Only the consented full-screen Windows Drive session asks for this.
+    fn focused(&mut self, _region: [f64; 4]) -> Option<crate::protocol::brain::AxFocus> {
+        None
+    }
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
@@ -51,6 +56,9 @@ pub trait Accessibility {
 }
 
 pub trait Input {
+    fn pointer(&self) -> Option<crate::protocol::Point> {
+        None
+    }
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
     /// Post events. Background mode delivers to `target` only (no pointer

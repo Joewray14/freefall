@@ -15,7 +15,7 @@
 
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
+use freefall_client_core::protocol::{AxElement, brain::AxFocus};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -27,6 +27,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::BSTR;
 
 use super::probe;
@@ -195,6 +196,107 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
 }
 
 impl Accessibility for WinAx {
+    fn focused(&mut self, region: [f64; 4]) -> Option<AxFocus> {
+        if self.background {
+            return None;
+        }
+        // SAFETY: COM is initialized on this thread. Query the live keyboard
+        // focus, not a stale element table or a guessed coordinate. Never
+        // read a ValuePattern, document text, or password name.
+        unsafe {
+            let front = GetForegroundWindow();
+            if front.0.is_null() {
+                return None;
+            }
+            let (pid, _) = probe::owner_of(front);
+            let started = probe::start_time(pid)?;
+            let e = self.uia.GetFocusedElement().ok()?;
+            if e.CurrentProcessId().ok()? as u32 != pid
+                || !e.CurrentHasKeyboardFocus().ok()?.as_bool()
+                || e.CurrentIsOffscreen().ok()?.as_bool()
+                || !e.CurrentIsEnabled().ok()?.as_bool()
+            {
+                return None;
+            }
+            let r = e.CurrentBoundingRectangle().ok()?;
+            if r.right as f64 <= region[0]
+                || r.bottom as f64 <= region[1]
+                || r.left as f64 >= region[0] + region[2]
+                || r.top as f64 >= region[1] + region[3]
+            {
+                return None;
+            }
+            let walker = self.uia.RawViewWalker().ok()?;
+            let mut node = e.clone();
+            let mut secure = false;
+            let mut dialog = false;
+            let mut reached_root = false;
+            for _ in 0..MAX_DEPTH {
+                if node.CurrentProcessId().ok()? as u32 != pid {
+                    reached_root = true;
+                    break;
+                }
+                if node.CurrentIsPassword().ok()?.as_bool() {
+                    secure = true;
+                    break;
+                }
+                // Do not classify dialog focus as harmless. Existing unknown
+                // focus confirmation remains in force for modal UI.
+                let class = node.CurrentClassName().ok()?.to_string();
+                let is_dialog = |id| {
+                    node.GetCurrentPropertyValue(id)
+                        .ok()
+                        .and_then(|v| bool::try_from(&v).ok())
+                        .unwrap_or(false)
+                };
+                dialog |= class == uia::DIALOG_CLASS
+                    || is_dialog(UIA_IsDialogPropertyId)
+                    || is_dialog(UIA_WindowIsModalPropertyId);
+                match walker.GetParentElement(&node) {
+                    Ok(parent) => node = parent,
+                    Err(_) => return None,
+                }
+            }
+            let role = uia::role(e.CurrentControlType().ok()?.0);
+            let (role, title) = if secure {
+                ("secure", "Password field".to_string())
+            } else {
+                if !reached_root || dialog || matches!(role, "group" | "window" | "image" | "text") {
+                    return None;
+                }
+                let mut title = e.CurrentName().ok()?.to_string();
+                if title.trim().is_empty()
+                    && let Ok(label) = e.CurrentLabeledBy()
+                    && label.CurrentProcessId().ok()? as u32 == pid
+                    && !label.CurrentIsPassword().ok()?.as_bool()
+                {
+                    title = label.CurrentName().ok()?.to_string();
+                }
+                if title.trim().is_empty() {
+                    title = e.CurrentHelpText().ok()?.to_string();
+                }
+                if title.trim().is_empty() {
+                    return None;
+                }
+                (role, title.chars().take(200).collect())
+            };
+            // Focus can change while reading a remote UIA provider.
+            let now = self.uia.GetFocusedElement().ok()?;
+            if GetForegroundWindow() != front
+                || probe::start_time(pid) != Some(started)
+                || !self.uia.CompareElements(&e, &now).ok()?.as_bool()
+            {
+                return None;
+            }
+            Some(AxFocus {
+                role: role.into(),
+                title,
+                context: None,
+                after_cmd: None,
+            })
+        }
+    }
+
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();

@@ -426,3 +426,51 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+#[test]
+fn drive_reports_live_focus_without_password_values() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::lines::Button;
+    use freefall_client_core::plan::PlannedEvent;
+    win::init().unwrap();
+    let fx = fixture();
+    let mut b = win::backends(None, false).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if win::find_target("freefall-fixture").is_ok_and(|t| t.pid == fx.pid) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "fixture never visible");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let region = b.capture.display_bounds(1).unwrap();
+    for (x, y, expected) in [(260.0, 146.0, "field"), (260.0, 186.0, "secure")] {
+        b.input
+            .post(
+                &[
+                    PlannedEvent::MouseMove { x, y },
+                    PlannedEvent::MouseDown { button: Button::Left },
+                    PlannedEvent::MouseUp { button: Button::Left },
+                ],
+                Mode::Drive,
+                None,
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(focus) = b.ax.focused(region)
+                && focus.role == expected
+            {
+                assert!(!format!("{focus:?}").contains(SECRET));
+                if expected == "secure" {
+                    assert_eq!(focus.title, "Password field");
+                }
+                break;
+            }
+            assert!(Instant::now() < deadline, "live UIA focus not found: {expected}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}

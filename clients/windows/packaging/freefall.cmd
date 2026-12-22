@@ -118,6 +118,7 @@ set "APP="
 set /p "APP=App executable name, e.g. notepad or chrome: "
 if not defined APP goto background
 set "MODE=background"
+echo Keep the target restored and visible. Tile it beside Freefall; do not cover the area it needs to click.
 goto ask
 
 :ask

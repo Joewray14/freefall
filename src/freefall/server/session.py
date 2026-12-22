@@ -1033,6 +1033,23 @@ class Session:
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
+        if planning and not self.local and resolve_platform(self.platform) == "windows":
+            if self.mode == "background":
+                b.hints.append(
+                    "Windows Background is bound to one visible app. Never use focus #N or press #N on a "
+                    "text field to focus it. Prefer type #N for a supported text field and press #N for a "
+                    "button. type #N appends; do not assume it replaces text. For new content write title and text in order. "
+                    "Background on Windows does not support modifier shortcuts. If the field is already selected, "
+                    "use ordinary text and app-local editing keys. Coordinate clicks require an unobstructed "
+                    "point; do not click covered regions. Ask the user to restore or uncover the target if needed."
+                )
+            elif self.mode == "drive":
+                b.hints.append(
+                    "Windows Drive: after opening an app, clicking a field, or switching focus, emit wait 2000 "
+                    "and end the turn before typing spaces or pressing Return. The next turn has a fresh "
+                    "focus report. Do not bypass a denied safety check; ask the user to complete any action "
+                    "that requires confirmation."
+                )
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []

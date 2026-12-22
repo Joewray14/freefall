@@ -213,14 +213,18 @@ def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
     assert '"%CLIENT%" --fake >nul 2>&1 && goto ready' in body
     probes = re.findall(r'"%CLIENT%"[^\n]*>nul', body)
     assert len(probes) == 2 and all("--fake" in p for p in probes), probes
-    # Says plainly, before anything, that the Windows preview does not act yet.
-    notice = START.index("It does not click or type yet.")
-    assert notice < START.index('"%CLIENT%"') and "plans each task and shows what it would do" in START
+    # Preview is opt-in: Plan is the timeout default; Drive never gets --yes
+    # from the launcher and the per-task client consent gate stays in charge.
+    assert START.index("Plan only is the default") < START.index('"%CLIENT%"')
     assert 'start "Freefall brain" /min "%HERE%freefall-brain.cmd" --only-named-hosted' in body
-    # A typed task stays text: delayed expansion, quotes dropped, one argument.
+    assert 'set "MODE=dry-run"' in body
+    assert "choice /c 123 /n /t 30 /d 1" in body
+    assert 'set "MODE=drive"' in body
+    assert 'set "MODE=background"' in body
     assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
-    assert '"!CLIENT!" --text "!TASK!"' in body
-    assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
+    assert '"!CLIENT!" --mode background --private "!APP!" --text "!TASK!"' in body
+    assert '"!CLIENT!" --mode "!MODE!" --text "!TASK!"' in body
+    assert "--yes" not in body, "each Drive task must ask for consent"
 
 
 _FAKE_CLIENT = r"""@echo off

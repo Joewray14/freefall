@@ -86,6 +86,7 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
     let mut focus: Option<HWND> = None;
+    let mut posted = false;
     for m in msgs {
         match m {
             Msg::Mouse { msg, x, y, wparam } => {
@@ -96,7 +97,12 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 // SAFETY: plain queries; the result is checked before use.
                 let h = unsafe { WindowFromPoint(screen) };
                 if !owned_by(h, target) {
-                    return Err("off_target_window".into());
+                    return Err(if posted {
+                        "off_target_window"
+                    } else {
+                        "background_point_obstructed"
+                    }
+                    .into());
                 }
                 let mut client = screen;
                 // SAFETY: valid window and out pointer.
@@ -113,7 +119,12 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 // SAFETY: as above.
                 let h = unsafe { WindowFromPoint(screen) };
                 if !owned_by(h, target) {
-                    return Err("off_target_window".into());
+                    return Err(if posted {
+                        "off_target_window"
+                    } else {
+                        "background_point_obstructed"
+                    }
+                    .into());
                 }
                 post(
                     h,
@@ -140,6 +151,9 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 post(h, background::WM_CHAR, unit as usize, 1)?;
             }
             Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
+        }
+        if !matches!(m, Msg::Sleep { .. }) {
+            posted = true;
         }
     }
     Ok("pid-events")
@@ -276,6 +290,14 @@ impl WinInput {
 }
 
 impl Input for WinInput {
+    fn pointer(&self) -> Option<freefall_client_core::protocol::Point> {
+        let mut p = POINT::default();
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        Some(freefall_client_core::protocol::Point {
+            x: p.x as f64,
+            y: p.y as f64,
+        })
+    }
     fn name(&self) -> &'static str {
         "win32"
     }

@@ -1,17 +1,22 @@
-# Joseph's Windows control preview (JW 0.3.2)
+# Joseph's Windows control preview (JW 0.3.3)
 
 This experimental fork keeps the upstream 0.3.0 engine and uses Windows
-Installer version 0.3.2 to distinguish and upgrade the earlier MSI. Only
+Installer version 0.3.3 to distinguish and upgrade the earlier MSI. Only
 install the fork artifact after its Windows tests and a safety review pass.
 It is unsigned; do not disable Windows security or run it as administrator.
 
 The 0.3.2 preview carries accepted per-task Drive consent into the session handshake; no consent or owner-verification gate is removed.
+The 0.3.3 preview reports live Windows UIA focus in consented full-screen Drive,
+without reading field values. Unknown focus and confirmation-required actions
+still stop. Background remains bound to a restored, visible app; keep it tiled
+beside the terminal. Obstructed clicks that posted nothing can be replanned;
+partial posts still stop.
 
 ## Setup
 
 1. Download the MSI from the successful **Windows Drive preview** run in
    this fork's Actions tab. The ZIP includes a SHA-256 checksum. Close old
-   Freefall and its brain before installing. The MSI upgrades 0.3.0 and 0.3.1.
+   Freefall and its brain before installing. The MSI upgrades 0.3.0 through 0.3.2.
 2. In Windows **Edit environment variables for your account**, add user
    variables `GEMINI_API_KEY` (your own key, never email it) and
    `FREEFALL_PROVIDER` = `gemini:gemini-3.1-flash-lite` (the repo's current
